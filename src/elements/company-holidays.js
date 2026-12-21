@@ -38,6 +38,8 @@ const afterThanksgiving = () => (y) => {                   // day after 4th-Thur
 };
 
 // ⚠️ EDITABLE default set. Weekday numbers: Sun=0 … Sat=6. Months: Jan=0 … Dec=11.
+// Christmas Eve is NOT on this list (Levi, 2026-12-21): it's sometimes given but not guaranteed, so
+// it isn't a fixed holiday. A note under the schedule says so.
 const HOLIDAYS = [
   { name: "New Year's Day",        date: fixed(0, 1) },
   { name: 'Memorial Day',          date: lastWeekday(4, 1) },   // last Monday of May
@@ -45,7 +47,6 @@ const HOLIDAYS = [
   { name: 'Labor Day',             date: nthWeekday(8, 1, 1) },  // 1st Monday of September
   { name: 'Thanksgiving',          date: nthWeekday(10, 4, 4) }, // 4th Thursday of November
   { name: 'Day after Thanksgiving', date: afterThanksgiving() },
-  { name: 'Christmas Eve',         date: fixed(11, 24) },
   { name: 'Christmas Day',         date: fixed(11, 25) },
 ];
 
@@ -170,6 +171,7 @@ class CompanyHolidays extends HTMLElement {
           ${this._scheduleRows(year)}
         </div>
         <div class="note">When a holiday lands on a Saturday the office is closed the Friday before; on a Sunday, the Monday after.</div>
+        <div class="note">Christmas Eve isn't a guaranteed holiday; when the company gives it, it's announced that year.</div>
         ${this._docSection()}
       </main>`;
   }
