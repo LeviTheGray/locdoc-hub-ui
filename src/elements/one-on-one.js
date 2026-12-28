@@ -8,7 +8,7 @@
  *
  * Data handoff:
  *   • Velo → element :  init-data   { currentUser, roster, history, submissions, period,
- *                                      periodLabel, isOperations } | { error }
+ *                                      periodLabel, isOperations, seesEveryone } | { error }
  *                       save-result { ok:true, record } | { ok:false, error }
  *
  * Roster entries carry `isManager` (from Employees.manager being set). Operations sees every
@@ -16,6 +16,11 @@
  * filter to "Managers Only" when the caller is Operations and any managers are in scope; a
  * department manager's already-short roster still defaults to "All Departments". The filter is
  * just a client-side view — it doesn't change who can actually be selected.
+ *
+ * `seesEveryone` (Operations or C-Suite, decided by the backend): `history` holds every manager's
+ * 1:1s, not only the viewer's own. These viewers open on "Past 1:1s" with a switch to the log form;
+ * a department manager keeps the form with their own history below it. A roster entry with
+ * `canWrite: false` (C-Suite without a manager scope) is read-only.
  *   • element → Velo :  'save-meeting' { detail: { employeeId, meetingDate, sections, siteVisits,
  *                                                   followUps } }
  *                       'navigate'     { detail: { key:'hub' } }
@@ -96,6 +101,10 @@ const STYLES = `
   .ooo-date { font-size:14px; font-weight:700; margin-bottom:6px; }
   .ooo-line { font-size:13px; color:var(--gray-900); line-height:1.5; margin-bottom:3px; }
   .ooo-line strong { color:var(--gray-600); font-weight:600; }
+  .person-last { font-size:11px; color:var(--gray-400); margin-top:2px; }
+  .mode-bar { display:flex; gap:8px; margin:12px 0 18px; }
+  .mode-btn { background:var(--gray-100); color:var(--gray-600); border:1px solid var(--gray-200); border-radius:8px; padding:8px 14px; font-size:13px; font-weight:700; cursor:pointer; }
+  .mode-btn.active { background:var(--primary); border-color:var(--primary); color:#fff; }
   .empty-state { text-align:center; padding:30px 0; color:var(--gray-400); font-size:14px; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--gray-900); color:#fff; padding:12px 20px; border-radius:100px; font-size:14px; font-weight:600; opacity:0; transition:opacity .2s; pointer-events:none; z-index:300; }
   .toast.show { opacity:1; }
@@ -139,6 +148,8 @@ class OneOnOne extends HTMLElement {
     this._deptFilter = 'all';
     this._nameQuery = '';
     this._isOperations = false;
+    this._seesEveryone = false;
+    this._mode = 'log';
     this._hasManagers = false;
   }
 
@@ -168,7 +179,7 @@ class OneOnOne extends HTMLElement {
           <div id="noAccess" class="empty-state" style="display:none"></div>
           <div id="rosterWrap" style="display:none">
             <div class="panel" style="padding:16px 22px;margin-bottom:16px;">
-              <div class="sub" style="margin:0">Select a team member to log or review a 1:1 for <strong id="periodLabel"></strong>. A green dot means you've logged one this month.</div>
+              <div class="sub" style="margin:0">Select a team member to log or review a 1:1 for <strong id="periodLabel"></strong>. <span id="dotHint">A green dot means you've logged one this month.</span></div>
               <div class="toolbar">
                 <select id="deptFilter"></select>
                 <input type="text" id="nameSearch" placeholder="Search by name…">
@@ -181,6 +192,11 @@ class OneOnOne extends HTMLElement {
           <div id="detail" style="display:none">
             <div class="panel">
               <h2 id="detailName"></h2>
+              <div class="mode-bar" id="modeBar" style="display:none">
+                <button type="button" class="mode-btn" data-mode="history">Past 1:1s</button>
+                <button type="button" class="mode-btn" data-mode="log">Log a 1:1</button>
+              </div>
+              <div id="logForm">
               <div class="sub">Walk through the 1:1 together — take notes as you go.</div>
               <div class="field"><label for="mDate">Meeting date</label><input type="date" id="mDate"></div>
 
@@ -218,8 +234,11 @@ class OneOnOne extends HTMLElement {
               <div class="field" style="margin-left:34px"><textarea id="mFollow" placeholder="What happens next?"></textarea></div>
 
               <button id="saveBtn" class="save-btn" data-action="save">Log 1:1 Meeting</button>
-              <div class="history-title">Past 1:1s</div>
-              <div id="oooHistory"></div>
+              </div>
+              <div id="historyWrap">
+                <div class="history-title">Past 1:1s</div>
+                <div id="oooHistory"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -233,6 +252,8 @@ class OneOnOne extends HTMLElement {
       }
       if (e.target.closest('[data-action="save"]')) { this._save(); return; }
       if (e.target.closest('[data-action="add-site-visit"]')) { this._addSiteVisit(); return; }
+      const mode = e.target.closest('[data-mode]');
+      if (mode) { this._mode = mode.getAttribute('data-mode'); this._applyMode(); return; }
       const rm = e.target.closest('[data-remove-visit]');
       if (rm) { this._removeSiteVisit(Number(rm.getAttribute('data-remove-visit'))); return; }
       const person = e.target.closest('[data-person]');
@@ -270,6 +291,11 @@ class OneOnOne extends HTMLElement {
     }
     this._$('rosterWrap').style.display = '';
     this._isOperations = !!p.isOperations;
+    this._seesEveryone = !!p.seesEveryone;
+    if (this._seesEveryone) {
+      this._$('dotHint').textContent = 'A green dot means a 1:1 was logged this month, by any manager.' +
+        (this._isOperations ? ' The list starts with managers; choose All Departments to see everyone.' : '');
+    }
     this._hasManagers = this._roster.some(r => r.isManager);
     // Operations sees the full roster (50+), so default to just managers to keep the list
     // manageable — the department filter still opens it back up to everyone.
@@ -290,6 +316,7 @@ class OneOnOne extends HTMLElement {
       const p = this._roster.find(x => x._id === rec.employeeId); if (p) p.doneThisMonth = true;
       this._renderRoster(); this._renderHistory(rec.employeeId);
       this._resetForm();
+      if (this._seesEveryone) { this._mode = 'history'; this._applyMode(); }
       this._toast('1:1 logged ✓');
     } else {
       this._toast(typeof r.error === 'string' ? r.error : 'Something went wrong');
@@ -320,9 +347,29 @@ class OneOnOne extends HTMLElement {
     this._$('roster').innerHTML = list.map(p => `
       <button class="person ${p._id === this._selectedId ? 'selected' : ''}" data-person="${p._id}">
         ${avatar(p)}
-        <div><div class="person-name">${p.name}</div><div class="person-dept">${p.department || ''}</div></div>
+        <div><div class="person-name">${p.name}</div><div class="person-dept">${p.department || ''}</div>${this._lastLine(p._id)}</div>
         <span class="done-dot">${p.doneThisMonth ? '🟢' : '⚪'}</span>
       </button>`).join('');
+  }
+
+  // Operations / C-Suite only: who has 1:1s on file, visible without opening each person.
+  _lastLine(id) {
+    if (!this._seesEveryone) return '';
+    const list = this._history[id] || [];
+    if (!list.length) return '<div class="person-last">No 1:1s yet</div>';
+    const last = list.reduce((a, b) => (a.meetingDate >= b.meetingDate ? a : b));
+    return `<div class="person-last">${list.length} on file · last ${esc(last.meetingDate)}</div>`;
+  }
+
+  // Everyone but Operations / C-Suite sees the form and their history together, as before.
+  _applyMode() {
+    const p = this._roster.find(x => x._id === this._selectedId);
+    const canWrite = !p || p.canWrite !== false;
+    const split = this._seesEveryone;
+    this._$('modeBar').style.display = split && canWrite ? '' : 'none';
+    this._$('logForm').style.display = canWrite && (!split || this._mode === 'log') ? '' : 'none';
+    this._$('historyWrap').style.display = !split || !canWrite || this._mode === 'history' ? '' : 'none';
+    this.shadowRoot.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.getAttribute('data-mode') === this._mode));
   }
 
   _select(id) {
@@ -338,6 +385,8 @@ class OneOnOne extends HTMLElement {
     this._renderSubmissions(id);
     this._renderSiteVisits();
     this._renderHistory(id);
+    this._mode = this._seesEveryone ? 'history' : 'log';
+    this._applyMode();
     this._$('detail').scrollIntoView({ behavior: 'smooth' });
   }
 
@@ -419,7 +468,7 @@ class OneOnOne extends HTMLElement {
     el.innerHTML = list.map(o => {
       const visits = (o.siteVisits || []).map(v => `<div class="ooo-line"><strong>Site visit:</strong> ${esc(v.label)}${v.notes ? ' — ' + esc(v.notes) : ''}</div>`).join('');
       const lines = ALL_FIELDS.map(f => o[f.key] ? `<div class="ooo-line"><strong>${f.label}:</strong> ${esc(o[f.key])}</div>` : '').join('');
-      return `<div class="ooo-card"><div class="ooo-date">${o.meetingDate}</div>
+      return `<div class="ooo-card"><div class="ooo-date">${esc(o.meetingDate)}${this._seesEveryone && o.managerName ? ` with ${esc(o.managerName)}` : ''}</div>
         ${visits}
         ${lines}
         ${o.followUps ? `<div class="ooo-line"><strong>Follow-ups:</strong> ${esc(o.followUps)}</div>` : ''}</div>`;

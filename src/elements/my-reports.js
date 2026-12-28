@@ -185,6 +185,13 @@ const STYLES = `
   }
 `;
 
+// What a 1:1 saves (see one-on-one.js). topics/notes are the retired flat form; old rows keep them.
+const ONE_ON_ONE_FIELDS = [
+  ['areasOfImprovement', 'Areas for improvement'], ['whatsGoingWell', "What's going well"],
+  ['whatsNotGoingWell', "What isn't going well"], ['needs', 'What you need from us'],
+  ['howCanIHelp', 'What your manager can do to help'],
+];
+
 class MyReports extends HTMLElement {
   static get observedAttributes() { return ['init-data', 'scorecard-data']; }
 
@@ -545,7 +552,9 @@ class MyReports extends HTMLElement {
     const list = this._myOneOnOnes.slice().sort((a, b) => a.meetingDate < b.meetingDate ? 1 : -1);
     const status = `<div class="trc-answer" style="margin-bottom:14px"><strong>This month:</strong> ${m.done ? '1:1 logged ✓' : 'No 1:1 logged yet'}</div>`;
     if (!list.length) return status + `<div class="empty-state">No 1:1 meetings logged yet.</div>`;
-    const cards = list.slice(0, 12).map(o => `<div class="team-report-card"><div class="trc-header"><div><div class="trc-name">${o.meetingDate || ''} with ${o.managerName || 'Manager'}</div></div></div><div class="trc-answers">${o.topics ? `<div class="trc-answer"><strong>Topics:</strong> ${o.topics}</div>` : ''}${o.notes ? `<div class="trc-answer"><strong>Notes:</strong> ${o.notes}</div>` : ''}${o.followUps ? `<div class="trc-answer"><strong>Follow-ups:</strong> ${o.followUps}</div>` : ''}</div></div>`).join('');
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const line = (label, v) => (v ? `<div class="trc-answer"><strong>${label}:</strong> ${esc(v)}</div>` : '');
+    const cards = list.slice(0, 12).map(o => `<div class="team-report-card"><div class="trc-header"><div><div class="trc-name">${o.meetingDate || ''} with ${o.managerName || 'Manager'}</div></div></div><div class="trc-answers">${line('Topics', o.topics)}${line('Notes', o.notes)}${(o.siteVisits || []).map(v => line('Site visit', [v.label, v.notes].filter(Boolean).join(' — '))).join('')}${ONE_ON_ONE_FIELDS.map(([k, label]) => line(label, o[k])).join('')}${line('Follow-ups', o.followUps)}</div></div>`).join('');
     return status + `<div class="team-list">${cards}</div>`;
   }
 

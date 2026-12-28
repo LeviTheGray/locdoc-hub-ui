@@ -10,6 +10,12 @@
  *                       submit-result { ok:true, subjectId } | { ok:false, error }
  *   • element → Velo :  'submit-assessment' { detail: record }
  *                       'navigate'          { detail: { key:'hub' } }
+ *                       'load-results'      { detail: { period } }
+ *
+ * Results tab (Operations and C-Suite): shown when init-data has canSeeResults; init-data.initialView
+ * 'results' opens on it. The rows come from backend/assessmentResults.web.js, which does the real
+ * access check and leaves out who wrote each one unless the viewer is C-Suite:
+ *   results-data  { ok:true, period, canSeeAuthors, rows } | { ok:false, period, error }
  *
  * Editor: Add → Embed Code → Custom Element → source = this file,
  * tag name `team-member-assessment`, element ID `assessmentWidget`.
@@ -32,6 +38,27 @@ const scoreInfo = {
   3: { label: 'Exceeds Expectations', short: 'Exceeds', cls: 's3' },
   4: { label: 'Outstanding', short: 'Outstanding', cls: 's4' },
 };
+
+const RESULTS_START = '2021-09'; // first month with assessments on file
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function monthsSince(start) {
+  const [sy, sm] = start.split('-').map(Number);
+  const now = new Date();
+  const out = [];
+  for (let y = now.getUTCFullYear(), m = now.getUTCMonth() + 1; y > sy || (y === sy && m >= sm);) {
+    out.push(`${y}-${String(m).padStart(2, '0')}`);
+    if (--m === 0) { m = 12; y--; }
+  }
+  return out;
+}
+function monthName(p) {
+  const [y, m] = p.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+}
+function avgOf(rows, keys) {
+  const v = rows.flatMap(r => keys.map(k => r[k])).filter(n => typeof n === 'number');
+  return v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(2) : '—';
+}
 
 function avatarInner(headshotUrl, initials) {
   return headshotUrl
@@ -128,6 +155,19 @@ const STYLES = `
   .emp-btn--done { background: var(--gray-200) !important; color: var(--gray-400) !important; cursor: default; }
   .assessed-badge { display: inline-block; margin-top: 6px; font-size: 10px; font-weight: 600; color: #065f46; background: #d1fae5; border: 1px solid #6ee7b7; border-radius: 100px; padding: 2px 8px; }
   .loading-state { text-align: center; padding: 64px 0; color: var(--gray-400); font-size: 15px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 22px; }
+  .tab { padding: 9px 16px; border: 1px solid var(--gray-200); border-radius: 8px; background: #fff; color: var(--gray-600); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .tab.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .toolbar input { padding: 7px 10px; border: 1px solid var(--gray-200); border-radius: 8px; font-size: 14px; font-family: inherit; }
+  .res-card { background: #fff; border: 1px solid var(--gray-200); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 10px; }
+  .res-card summary { display: flex; align-items: center; gap: 12px; padding: 14px 18px; cursor: pointer; font-size: 14px; font-weight: 700; }
+  .res-card summary span { font-size: 12px; font-weight: 600; color: var(--gray-400); }
+  .res-card summary b { margin-left: auto; font-size: 16px; }
+  .res-body { padding: 0 18px 16px; }
+  .res-item { border-top: 1px solid var(--gray-200); padding: 12px 0; }
+  .res-from { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+  .res-scores { display: flex; flex-wrap: wrap; gap: 6px; }
+  .res-fb { font-size: 13px; color: var(--gray-600); line-height: 1.55; margin-top: 8px; white-space: pre-wrap; }
   .success-wrap { max-width: 480px; margin: 48px auto; }
   .success-card { background: #fff; border: 1px solid var(--gray-200); border-radius: var(--radius); padding: 56px 40px; text-align: center; box-shadow: var(--shadow); }
   .success-icon { width: 72px; height: 72px; border-radius: 50%; background: #d1fae5; color: #059669; font-size: 34px; display: flex; align-items: center; justify-content: center; margin: 0 auto 20px; }
@@ -151,7 +191,7 @@ const STYLES = `
 `;
 
 class TeamMemberAssessment extends HTMLElement {
-  static get observedAttributes() { return ['init-data', 'submit-result']; }
+  static get observedAttributes() { return ['init-data', 'submit-result', 'results-data']; }
 
   constructor() {
     super();
@@ -164,6 +204,8 @@ class TeamMemberAssessment extends HTMLElement {
     this._extras = [];
     this._scores = {};
     this._pending = false;
+    this._results = null;
+    this._resultsPeriod = null;
   }
 
   connectedCallback() {
@@ -175,6 +217,7 @@ class TeamMemberAssessment extends HTMLElement {
     if (!value) return;
     if (name === 'init-data') this._applyInit(value);
     if (name === 'submit-result') this._applyResult(value);
+    if (name === 'results-data') this._applyResults(value);
   }
 
   _$(id) { return this.shadowRoot.getElementById(id); }
@@ -187,6 +230,21 @@ class TeamMemberAssessment extends HTMLElement {
       <button class="backbtn" data-action="back-hub">&#8592; Back to Employee Hub</button>
       <header class="header"><h1>Team Member Assessment</h1><p>LocDoc · Performance Reviews</p></header>
       <main class="main">
+        <div class="tabs" id="tabs" style="display:none">
+          <button type="button" class="tab active" data-view="assess">Assess a teammate</button>
+          <button type="button" class="tab" data-view="results">Results</button>
+        </div>
+        <div id="view-results" style="display:none">
+          <div class="page-intro"><h2>Assessment Results</h2><p id="resNote"></p></div>
+          <div class="toolbar">
+            <label for="resMonth">Month:</label>
+            <select id="resMonth"></select>
+            <input type="text" id="resSearch" placeholder="Search by name…" aria-label="Search by name">
+            <span class="count-pill" id="resCount"></span>
+          </div>
+          <div id="resList"></div>
+        </div>
+        <div id="view-assess">
         <div id="step-list">
           <div class="page-intro"><h2>Select a Team Member to Assess</h2><p>Choose someone from the filtered list below to begin their assessment.</p></div>
           <div class="toolbar">
@@ -227,6 +285,7 @@ class TeamMemberAssessment extends HTMLElement {
             <button class="btn-primary" data-step="list">Assess Another Team Member</button>
           </div></div>
         </div>
+        </div>
       </main>`;
 
     this._buildSliders();
@@ -237,6 +296,8 @@ class TeamMemberAssessment extends HTMLElement {
         this.dispatchEvent(new CustomEvent('navigate', { detail: { key: 'hub' }, bubbles: true, composed: true }));
         return;
       }
+      const view = e.target.closest('[data-view]');
+      if (view) { this._showView(view.getAttribute('data-view')); return; }
       const stepBtn = e.target.closest('[data-step]');
       if (stepBtn) { this._showStep(stepBtn.getAttribute('data-step')); return; }
       if (e.target.closest('[data-action="submit"]')) { this._submit(); return; }
@@ -247,8 +308,10 @@ class TeamMemberAssessment extends HTMLElement {
     });
     root.addEventListener('change', (e) => {
       if (e.target && e.target.id === 'teamFilter') this._filterEmployees();
+      if (e.target && e.target.id === 'resMonth') this._loadResults(e.target.value);
     });
     root.addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'resSearch') this._renderResults();
       if (e.target && e.target.hasAttribute('data-fb')) {
         e.target.classList.toggle('filled', e.target.value.trim().length > 0);
         e.target.classList.remove('error');
@@ -276,6 +339,67 @@ class TeamMemberAssessment extends HTMLElement {
 
     this._buildTeamFilter();
     this._filterEmployees();
+
+    if (p.canSeeResults) {
+      this._$('tabs').style.display = '';
+      this._$('resMonth').innerHTML = monthsSince(RESULTS_START).map(m => `<option value="${m}">${monthName(m)}</option>`).join('');
+      if (p.initialView === 'results') this._showView('results');
+    }
+  }
+
+  // ── RESULTS (Operations and C-Suite) ──
+  _showView(v) {
+    this._$('view-assess').style.display = v === 'assess' ? '' : 'none';
+    this._$('view-results').style.display = v === 'results' ? '' : 'none';
+    this.shadowRoot.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.getAttribute('data-view') === v));
+    if (v === 'results' && !this._resultsPeriod) this._loadResults(this._$('resMonth').value);
+  }
+
+  _loadResults(period) {
+    this._resultsPeriod = period;
+    this._results = null;
+    this._$('resCount').textContent = '';
+    this._$('resList').innerHTML = '<div class="loading-state">Loading…</div>';
+    this.dispatchEvent(new CustomEvent('load-results', { detail: { period }, bubbles: true, composed: true }));
+  }
+
+  _applyResults(json) {
+    let r;
+    try { r = JSON.parse(json); } catch (e) { return; }
+    if (r.period !== this._resultsPeriod) return; // an older month answering late
+    if (!r.ok) {
+      this._$('resList').innerHTML = `<div class="loading-state" style="color:#b91c1c">${esc(r.error || 'Could not load results.')}</div>`;
+      return;
+    }
+    this._results = r;
+    this._$('resNote').textContent = r.canSeeAuthors
+      ? 'Names of who wrote each one are visible to C-Suite only.'
+      : 'Names of who wrote each one are hidden.';
+    this._renderResults();
+  }
+
+  _renderResults() {
+    const r = this._results;
+    if (!r) return;
+    const q = this._$('resSearch').value.trim().toLowerCase();
+    const bySubject = {};
+    r.rows.forEach(row => { (bySubject[row.subjectId || row.subject] = bySubject[row.subjectId || row.subject] || []).push(row); });
+    const people = Object.values(bySubject)
+      .filter(rows => !q || String(rows[0].subject).toLowerCase().includes(q))
+      .sort((a, b) => String(a[0].subject).localeCompare(String(b[0].subject)));
+    const n = people.reduce((sum, rows) => sum + rows.length, 0);
+    this._$('resCount').textContent = `${n} assessment${n !== 1 ? 's' : ''}`;
+    const keys = criteria.map(c => c.key);
+    this._$('resList').innerHTML = people.length ? people.map(rows => `
+      <details class="res-card"${q ? ' open' : ''}>
+        <summary>${esc(rows[0].subject)} <span>${rows.length} received</span><b>${avgOf(rows, keys)} / 4</b></summary>
+        <div class="res-body">${rows.map(row => `
+          <div class="res-item">
+            ${r.canSeeAuthors ? `<div class="res-from">From ${esc(row.submitter || 'Unknown')} · ${esc(row.dateMonth)}</div>` : ''}
+            <div class="res-scores">${criteria.map(c => `<span class="score-chip ${(scoreInfo[row[c.key]] || {}).cls || ''}">${c.label}: ${esc(row[c.key] == null ? '—' : row[c.key])}</span>`).join('')}</div>
+            ${row.feedback ? `<div class="res-fb">${esc(row.feedback)}</div>` : ''}
+          </div>`).join('')}</div>
+      </details>`).join('') : `<div class="no-results">${q ? 'No one matches that name.' : `No assessments for ${monthName(r.period)}.`}</div>`;
   }
 
   _applyResult(json) {

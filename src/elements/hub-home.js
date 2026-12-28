@@ -19,7 +19,7 @@
 
 import { TOKENS, ensureMaterialSymbols } from './tokens.js';
 
-const PAGE_KEYS = ['assessment', 'weeklyReport', 'myReports', 'cleanlinessAudit', 'teamReports', 'cleanlinessReport', 'oneOnOne', 'techSpotlight', 'employeeManagement'];
+const PAGE_KEYS = ['assessment', 'weeklyReport', 'myReports', 'cleanlinessAudit', 'teamReports', 'cleanlinessReport', 'oneOnOne', 'techSpotlight', 'employeeManagement', 'assessmentResults'];
 
 // Three-level layout:
 //   scorecard → top row (My Scorecard, full width)
@@ -49,9 +49,13 @@ const ALL_TOOLS = [
   { key: 'cleanlinessReport', level: 'manager', icon: 'monitoring', name: 'Cleanliness Report',
     desc: 'Weekly cleanliness results for your branches: non-submitters, score trends and photos.',
     btnText: 'View Cleanliness Report' },
-  { key: 'oneOnOne', level: 'manager', icon: 'handshake', name: 'Submit a 1:1',
-    desc: 'Log a one-on-one meeting with a team member you manage — notes and follow-ups, counted on their scorecard.',
-    btnText: 'Submit a 1:1' },
+  { key: 'oneOnOne', level: 'manager', icon: 'handshake', name: '1:1 Meetings',
+    desc: 'Log a one-on-one with a team member you manage and read past ones. Operations and C-Suite can read everyone\'s.',
+    btnText: 'Open 1:1s' },
+  // seesEveryone: Operations and C-Suite only (the backend enforces it; this only hides the tile).
+  { key: 'assessmentResults', level: 'manager', seesEveryone: true, icon: 'reviews', name: 'Assessment Results',
+    desc: 'Read the team assessments submitted each month: scores and written feedback.',
+    btnText: 'View Results' },
   { key: 'employeeManagement', level: 'manager', icon: 'admin_panel_settings', name: 'Employee Management',
     desc: 'Onboarding/offboarding, fleet records, and bonus payouts — grouped admin tools, access varies by tool.',
     btnText: 'Open Employee Management' },
@@ -236,9 +240,13 @@ class HubHome extends HTMLElement {
     // Employee Management is also shown to someone allowlisted for onboarding-only access
     // (canOnboard, from lifecycleAuth.js) even if they aren't a department manager — e.g. Levi.
     const isManager = !!(u && ((u.manager || '').trim() || u.canOnboard));
-    const managerTools = ALL_TOOLS.filter(t => t.level === 'manager');
+    // C-Suite without a manager scope only gets the tools that work for them.
+    const isCSuite = !!(u && u.department === 'CSuite');
+    const seesEveryone = isCSuite || !!(u && (u.manager || '').trim() === 'Operations');
+    const managerTools = ALL_TOOLS.filter(t => t.level === 'manager' &&
+      (t.seesEveryone ? seesEveryone : isManager || (isCSuite && t.key === 'oneOnOne')));
     const section = root.querySelector('[data-manager-section]');
-    if (isManager && managerTools.length) {
+    if (managerTools.length) {
       root.querySelector('[data-manager-tools]').innerHTML = managerTools.map(t => this._card(t)).join('');
       section.style.display = '';
     } else {
