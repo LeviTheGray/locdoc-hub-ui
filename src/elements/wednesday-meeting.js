@@ -13,6 +13,8 @@
  *   3b. Credit Card       — company + per-department receipt-upload %, ported from the
  *                           standalone credit-card-report.js element (same read-only,
  *                           department-level-only view — no individual names/scores).
+ *   3c. IT Report         — Alec's weekly IT report: one Google Slides deck he keeps updated,
+ *                           embedded from `init-data.itReport.url` (set in the page code).
  *   4. Core Values        — 2 values picked at random (seeded by the meeting week, so
  *                           the pick is stable all week) with a discussion prompt.
  *   5. Tech Spotlight     — one tech/week: Problem + Solution on top, then photos
@@ -53,6 +55,7 @@ const GROUPS = {
     { key: 'cleanliness', label: 'Cleanliness',      icon: '🧹' },
     { key: 'drivers',     label: 'Driver Scorecard', icon: '🚐' },
     { key: 'creditcard',  label: 'Credit Card',      icon: '💳' },
+    { key: 'itreport',    label: 'IT Report',        icon: '💻' },
   ],
   culture: [
     { key: 'positive',   label: 'One Positive Thing', icon: '🌟' },
@@ -713,6 +716,7 @@ class WednesdayMeeting extends HTMLElement {
       cleanliness: () => this._cleanlinessPanel(),
       drivers: () => this._driversPanel(),
       creditcard: () => this._creditCardPanel(),
+      itreport: () => this._itReportPanel(),
       corevalues: () => this._coreValuesPanel(),
       positive: () => this._positivePanel(),
     };
@@ -1028,6 +1032,16 @@ class WednesdayMeeting extends HTMLElement {
       ${items.length > 1 ? `<div class="sp-nav">
         <button class="deck-btn" data-entry-nav="-1" ${i === 0 ? 'disabled' : ''}>← Previous</button>
         <button class="deck-btn" data-entry-nav="1" ${i === items.length - 1 ? 'disabled' : ''}>Next →</button></div>` : ''}`;
+  }
+
+  // ---- Reports: IT Report (Google Slides) ----
+  // The link below the slide is the way in if the browser blocks Google sign-in inside the embed.
+  _itReportPanel() {
+    const url = (this._data.itReport || {}).url;
+    if (!isGoogleSlidesUrl(url)) return `<div class="card"><div class="placeholder">No IT report linked yet.</div></div>`;
+    return `
+      <div class="slide-embed"><iframe title="IT Report" src="${esc(slidesEmbed(url))}" allowfullscreen></iframe></div>
+      ${this.hasAttribute('data-present') ? '' : `<a class="slide-link" href="${esc(url)}" target="_blank" rel="noopener">Slide not showing? Open it in Google Slides ↗</a>`}`;
   }
 
   // ---- Tab 6: Agenda (this week's presentation) ----
